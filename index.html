@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pink Pro Equalizer Player</title>
+    <style>
+        :root {
+            --main-pink: #ff85a1;
+            --dark-pink: #d63384;
+            --glass: rgba(255, 255, 255, 0.2);
+        }
+
+        body {
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #1a1a1a; /* 深色背景讓粉紅等化器更明顯 */
+            font-family: 'Segoe UI', sans-serif;
+            color: white;
+            overflow: hidden;
+        }
+
+        /* 等化器畫布 */
+        #visualizer {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            opacity: 0.6;
+        }
+
+        .player-card {
+            position: relative;
+            z-index: 10;
+            width: 400px;
+            padding: 40px;
+            background: rgba(255, 192, 203, 0.15);
+            backdrop-filter: blur(25px);
+            border-radius: 40px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            text-align: center;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+        }
+
+        .file-name { font-size: 1.4rem; font-weight: bold; color: var(--main-pink); margin-bottom: 25px; text-shadow: 0 0 10px rgba(255,133,161,0.5); }
+
+        /* 控制項容器 */
+        .control-group { margin: 20px 0; text-align: left; }
+        label { font-size: 0.8rem; color: var(--main-pink); display: block; margin-bottom: 5px; }
+
+        /* 自訂滑桿樣式 */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 6px;
+            background: rgba(255,255,255,0.3);
+            border-radius: 3px;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 18px;
+            width: 18px;
+            border-radius: 50%;
+            background: var(--main-pink);
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 0 10px var(--main-pink);
+        }
+
+        /* 播放進度條 */
+        .progress-wrapper { margin-bottom: 25px; }
+        .time-display { display: flex; justify-content: space-between; font-size: 0.75rem; margin-top: 5px; color: #ffafbd; }
+
+        /* 按鈕區 */
+        .btn-row { display: flex; justify-content: center; gap: 20px; align-items: center; margin-bottom: 30px; }
+        .btn {
+            background: var(--main-pink);
+            border: none;
+            color: white;
+            width: 50px;
+            height: 50px;
+            border-radius: 15px;
+            cursor: pointer;
+            font-size: 18px;
+            transition: 0.2s;
+        }
+        .btn:hover { transform: scale(1.1); background: var(--dark-pink); }
+        .play-btn { width: 70px; height: 70px; font-size: 24px; border-radius: 50%; }
+
+        .status-text { font-size: 0.8rem; opacity: 0.7; margin-top: 15px; }
+    </style>
+</head>
+<body>
+
+<canvas id="visualizer"></canvas>
+
+<div class="player-card">
+    <div class="file-name">podcast.mp3</div>
+
+    <div class="progress-wrapper">
+        <label>PLAYBACK PROGRESS</label>
+        <input type="range" id="progressBar" value="0" step="0.1">
+        <div class="time-display">
+            <span id="curTime">0:00</span>
+            <span id="durTime">0:00</span>
+        </div>
+    </div>
+
+    <div class="btn-row">
+        <button class="btn" onclick="skip(-5)">⏪</button>
+        <button class="btn play-btn" id="playBtn" onclick="togglePlay()">▶</button>
+        <button class="btn" onclick="skip(5)">⏩</button>
+    </div>
+
+    <div class="control-group">
+        <label>SPEED: <span id="speedVal">1.0</span>x</label>
+        <input type="range" id="speedSlider" min="0.33" max="3" step="0.01" value="1">
+    </div>
+
+    <div class="control-group">
+        <label>VOLUME: <span id="volVal">100</span>%</label>
+        <input type="range" id="volSlider" min="0" max="1" step="0.01" value="1">
+    </div>
+
+    <div class="status-text">
+        ⌨️ Space: 播放 | ← →: 跳轉 | ↑ ↓: 速度
+    </div>
+</div>
+
+<audio id="audio" src="podcast.mp3"></audio>
+
+<script>
+    const audio = document.getElementById('audio');
+    const playBtn = document.getElementById('playBtn');
+    const progressBar = document.getElementById('progressBar');
+    const speedSlider = document.getElementById('speedSlider');
+    const volSlider = document.getElementById('volSlider');
+    const speedVal = document.getElementById('speedVal');
+    const volVal = document.getElementById('volVal');
+    const canvas = document.getElementById('visualizer');
+    const ctx = canvas.getContext('2d');
+
+    let audioCtx, analyser, source, dataArray;
+
+    // 初始化音訊分析器 (需在播放後啟動)
+    function initVisualizer() {
+        if (audioCtx) return;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = audioCtx.createAnalyser();
+        source = audioCtx.createMediaElementSource(audio);
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        analyser.fftSize = 256;
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        draw();
+    }
+
+    function togglePlay() {
+        initVisualizer();
+        if (audio.paused) {
+            audio.play();
+            playBtn.innerText = '⏸';
+        } else {
+            audio.pause();
+            playBtn.innerText = '▶';
+        }
+    }
+
+    function skip(sec) { audio.currentTime += sec; }
+
+    // 更新進度條與時間
+    audio.addEventListener('timeupdate', () => {
+        const percent = (audio.currentTime / audio.duration) * 100;
+        progressBar.value = percent || 0;
+        document.getElementById('curTime').innerText = formatTime(audio.currentTime);
+    });
+
+    audio.addEventListener('loadedmetadata', () => {
+        document.getElementById('durTime').innerText = formatTime(audio.duration);
+    });
+
+    progressBar.oninput = () => {
+        audio.currentTime = (progressBar.value / 100) * audio.duration;
+    };
+
+    // 速度與音量控制
+    speedSlider.oninput = () => {
+        audio.playbackRate = speedSlider.value;
+        speedVal.innerText = parseFloat(speedSlider.value).toFixed(2);
+    };
+
+    volSlider.oninput = () => {
+        audio.volume = volSlider.value;
+        volVal.innerText = Math.round(volSlider.value * 100);
+    };
+
+    function formatTime(sec) {
+        let m = Math.floor(sec / 60);
+        let s = Math.floor(sec % 60);
+        return `${m}:${s < 10 ? '0'+s : s}`;
+    }
+
+    // 鍵盤事件
+    window.onkeydown = (e) => {
+        if(e.code === 'Space') { e.preventDefault(); togglePlay(); }
+        if(e.code === 'ArrowRight') skip(5);
+        if(e.code === 'ArrowLeft') skip(-5);
+        if(e.code === 'ArrowUp') {
+            e.preventDefault();
+            speedSlider.value = parseFloat(speedSlider.value) + 0.1;
+            speedSlider.oninput();
+        }
+        if(e.code === 'ArrowDown') {
+            e.preventDefault();
+            speedSlider.value = parseFloat(speedSlider.value) - 0.1;
+            speedSlider.oninput();
+        }
+    };
+
+    // 繪製等化器動畫
+    function draw() {
+        requestAnimationFrame(draw);
+        analyser.getByteFrequencyData(dataArray);
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const barWidth = (canvas.width / dataArray.length) * 2.5;
+        let x = 0;
+
+        for (let i = 0; i < dataArray.length; i++) {
+            const barHeight = (dataArray[i] / 255) * canvas.height * 0.8;
+            ctx.fillStyle = `rgba(255, 133, 161, ${dataArray[i]/255})`;
+            ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+            x += barWidth + 1;
+        }
+    }
+</script>
+
+</body>
+</html>
